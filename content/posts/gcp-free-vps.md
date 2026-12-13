@@ -2,6 +2,7 @@ Title: 谷歌云白嫖一台免费服务器，顺便把坑都踩了一遍
 Date: 2026-12-13 09:30
 Category: 折腾
 Tags: GCP, 谷歌云, VPS, xray, Cloudflare, WARP
+Modified: 2026-12-13 22:00
 Slug: gcp-free-vps
 Summary: 谷歌云永久免费的 e2-micro，从注册、建机到搭节点、限流量、安全加固，一步步写给第一次玩的朋友，踩过的坑都标出来了。
 
@@ -125,7 +126,7 @@ chmod 700 /root/cap.sh
 
 余量是留给系统更新和别的杂七杂八的。
 
-再省一点：在 xray 的路由里把广告域名丢进黑洞，发往中国 IP 的也拦掉（这部分本来就不免费）。如果只有 1 GB，视频站（YouTube、Netflix、B 站这些）也一起拦了吧，刷两个视频就没了。我换到标准层以后，视频就放开啦~
+再省一点：在 xray 的路由里把广告域名丢进黑洞，发往中国 IP 的也拦掉（这部分本来就不免费）。澳大利亚同理，也不在免费里。xray 自带的 geoip.dat 是精简版，没有澳大利亚，我换成了 Loyalsoldier 的完整版 `geoip-full.dat`，规则里写 `ext:geoip-full.dat:au` 就能拦，内存几乎没涨。如果只有 1 GB，视频站（YouTube、Netflix、B 站这些）也一起拦了吧，刷两个视频就没了。我换到标准层以后，视频就放开啦~
 
 ## 第六步（可选）：没 IPv4 的网站怎么办
 
@@ -151,8 +152,36 @@ chmod 700 /root/cap.sh
 - 关掉没用的监听，比如 systemd-resolved 的 LLMNR（5355 端口）
 - 实例开「删除保护」，免得手滑删了
 - 不用的 API（Drive、Firestore 之类）可以关掉
+- 域名那边，Cloudflare 的「SSL/TLS → 边缘证书」里把最低 TLS 版本调到 1.2，再打开 HSTS。TLS 1.3 是默认就开着的，这么一调 SSL Labs 直接给 A+
+- xray、geoip/geosite 规则文件、cloudflared 都不会自己更新。我写了个脚本每周跑一次：下载新版、校验哈希、测一下配置，节点不通或者内存不够就自动退回旧版
 
 我那台检查下来，7 天里 SSH 失败登录 0 次，毕竟只有 IAP 能进。
+
+## 第八步：开 BBR，顺手提个速
+
+BBR 是谷歌自己搞的 TCP 拥塞控制算法，丢包多、延迟高的线路上比默认的 cubic 快不少。Debian 12 的内核自带，只是默认没开。我那台一查，还是 cubic....
+
+网上有一键脚本，比如 [bbr-script](https://github.com/adsorgcn/bbr-script)，带换 BBRv3 内核的选项。小鸡上我不建议换内核，重启起不来只能停机救援，不值当。原生 BBR 两行配置就够，不用重启：
+
+```
+echo tcp_bbr | sudo tee /etc/modules-load.d/bbr.conf
+sudo modprobe tcp_bbr
+printf 'net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n' | sudo tee /etc/sysctl.d/99-bbr.conf
+sudo sysctl -p /etc/sysctl.d/99-bbr.conf
+cat /proc/sys/net/ipv4/tcp_congestion_control   # 显示 bbr 就成了
+```
+
+**小坑：普通用户直接敲 `sysctl` 会提示找不到命令**，它在 `/sbin` 下面，前面加 `sudo` 就行。写进 `sysctl.d` 以后，重启也会自动生效。
+
+## 第九步：备份一份，坏了能重建
+
+机器上改了这么多东西，哪天手滑或者被回收，从头再来可受不了。我把配置都打包放进了 GitHub 的私有仓库：
+
+- xray、cloudflared、WireGuard 的配置，cap.sh 和各种定时任务的脚本
+- 一个 `restore.sh`：新开一台 Debian 12，跑一下就自动装软件、建 swap、注册新的 WARP、下载 xray 和 cloudflared、把配置放回原位
+- 一份 README，按顺序写清楚重建步骤
+
+**令牌、代理密码、WARP 私钥这些，备份前一律打码，别写进仓库，私有的也不行。** 重建时让脚本从环境变量里读，现填就是了。
 
 ## 还有几个小坑
 
